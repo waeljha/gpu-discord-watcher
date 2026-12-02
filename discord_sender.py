@@ -1,86 +1,239 @@
-"""Discord Webhook notification sender."""
+"""Discord Webhook sender with rich embeds, rate-limit handling, price-drop badges, and health alerts."""
 
+from __future__ import annotations
+
+from datetime import datetime, timezone
 import json
-from urllib.error import URLError
+import logging
+import time
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from filters import Offer
+from config import Config
+from filters import DealAssessment, Offer
+
+logger = logging.getLogger("gpu_watcher.discord")
 
 
-def send_discord_alert(webhook_url: str, offer: Offer, model: str) -> bool:
-    """Post a formatted GPU offer embed to Discord via Webhook."""
+def _post_discord_payload(webhook_url: str, payload: dict, max_retries: int = 3) -> bool:
     if not webhook_url:
         return False
 
-    price_str = f"{offer.price_eur:.2f} EUR" if offer.price_eur is not None else "Prix inconnu"
-    color = 0x2ECC71 if model == "RX 7800 XT" else 0x3498DB
+    body = json.dumps(payload).encode("utf-8")
+    for attempt in range(max_retries):
+        req = Request(
+            webhook_url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "gpu-discord-watcher/2.0",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(req, timeout=12) as resp:
+                if 200 <= resp.status < 300:
+                    return True
+        except HTTPError as exc:
+            if exc.code == 429 and attempt < max_retries - 1:
+                retry_after = 2.0
+                try:
+                    err_json = json.loads(exc.read().decode("utf-8", errors="replace"))
+                    retry_after = float(err_json.get("retry_after", 2.0))
+                except Exception:
+                    hdr = exc.headers.get("Retry-After")
+                    if hdr:
+                        try:
+                            retry_after = float(hdr)
+                        except ValueError:
+                            pass
+                sleep_s = min(15.0, max(0.5, retry_after))
+                logger.warning("[Discord] Rate-limit 429, nouvel essai dans %.1fs...", sleep_s)
+                time.sleep(sleep_s)
+                continue
+            if exc.code in (500, 502, 503, 504) and attempt < max_retries - 1:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            logger.error("[Discord] HTTP %d lors de l'envoi webhook: %s", exc.code, exc)
+            return False
+        except (URLError, TimeoutError, OSError) as exc:
+            if attempt < max_retries - 1:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            logger.error("[Discord] Échec réseau webhook: %s", exc)
+            return False
+    return False
 
-    payload = {
-        "username": "GPU Watcher FR",
-        "embeds": [
-            {
-                "title": f"[{model}] {offer.title[:200]}",
-                "url": offer.url,
-                "color": color,
-                "fields": [
-                    {"name": "Prix", "value": price_str, "inline": True},
-                    {"name": "Source", "value": offer.source, "inline": True},
-                ],
-                "footer": {"text": "Offre filtree automatiquement (verifie toujours le vendeur avant achat)"},
-            }
-        ],
-    }
 
-    req = Request(
-        webhook_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "gpu-discord-watcher/1.0",
-        },
-        method="POST",
-    )
-    try:
-        with urlopen(req, timeout=10) as resp:
-            return 200 <= resp.status < 300
-    except (URLError, TimeoutError, OSError) as exc:
-        print(f"[Discord] Echec envoi webhook: {exc}")
+def send_discord_alert(
+    webhook_url: str,
+    offer: Offer,
+    model: str,
+    *,
+    assessment: DealAssessment | None = None,
+    is_price_drop: bool = False,
+    previous_price: float | None = None,
+    config: Config | None = None,
+) -> bool:
+    """Post a rich formatted GPU offer embed to Discord via Webhook."""
+    if not webhook_url:
         return False
 
+    eff_price = offer.effective_price_eur
+    if eff_price is not None:
+        if is_price_drop and previous_price is not None:
+            diff = previous_price - eff_price
+            price_str = f"~~{previous_price:.2f} €~~ ➡️ **{eff_price:.2f} €** (-{diff:.0f} €)"
+        elif offer.shipping_eur is not None and offer.shipping_eur > 0 and offer.price_eur is not None:
+            price_str = f"**{eff_price:.2f} €** ({offer.price_eur:.2f} € + {offer.shipping_eur:.2f} € port)"
+        elif offer.shipping_eur == 0.0:
+            price_str = f"**{eff_price:.2f} €** (port gratuit)"
+        else:
+            price_str = f"**{eff_price:.2f} €**"
+    else:
+        price_str = "Prix inconnu"
 
-def send_startup_ping(webhook_url: str, max_6800xt: float, max_7800xt: float) -> bool:
+    # Dynamic embed color & prefix
+    if is_price_drop:
+        color = 0x9B59B6  # Purple for price drop
+        prefix = f"📉 [BAISSE DE PRIX • {model}]"
+    elif assessment and assessment.verdict == "PEPITE":
+        color = 0xFF6B35  # Vibrant orange/gold for super deals
+        prefix = f"🔥 [{model}]"
+    elif assessment and assessment.verdict == "TRES_BON":
+        color = 0x2ECC71  # Emerald green
+        prefix = f"✨ [{model}]"
+    else:
+        color = 0x3498DB if "6800" in model else 0x2ECC71
+        prefix = f"[{model}]"
+
+    source_val = f"{offer.source} ({offer.merchant})" if offer.merchant else offer.source
+    if offer.temperature is not None:
+        source_val += f" • 🌡️ {offer.temperature}°"
+
+    fields: list[dict[str, object]] = [
+        {"name": "💰 Prix", "value": price_str, "inline": True},
+        {"name": "🏪 Source", "value": source_val, "inline": True},
+    ]
+
+    if assessment:
+        fields.append(
+            {
+                "name": "📊 Évaluation",
+                "value": f"{assessment.verdict_label}\nScore : **{assessment.score}/100**",
+                "inline": True,
+            }
+        )
+        if assessment.perf is not None:
+            perf_val = f"**{assessment.perf.eur_per_fps:.2f} €/FPS** (~{assessment.perf.fps_1440p:.0f} FPS)"
+            if assessment.perf.equivalent_note:
+                perf_val += f"\n*{assessment.perf.equivalent_note}*"
+            fields.append(
+                {
+                    "name": "⚡ Perf/Prix 1440p",
+                    "value": perf_val,
+                    "inline": True,
+                }
+            )
+        if assessment.aib.brand or assessment.aib.series:
+            fields.append(
+                {
+                    "name": "🛠️ Modèle Custom",
+                    "value": assessment.aib.label,
+                    "inline": True,
+                }
+            )
+
+    if offer.condition:
+        fields.append({"name": "📦 État", "value": offer.condition, "inline": True})
+
+    if offer.promo_code:
+        fields.append({"name": "🎟️ Code Promo", "value": f"`{offer.promo_code}`", "inline": True})
+
+    embed: dict[str, object] = {
+        "title": f"{prefix} {offer.title[:190]}",
+        "url": offer.url,
+        "color": color,
+        "fields": fields,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "footer": {
+            "text": "GPU Watcher v2 • Vérifie toujours l'annonce et le vendeur avant achat"
+        },
+    }
+
+    if offer.image_url and offer.image_url.startswith(("https://", "http://")):
+        embed["thumbnail"] = {"url": offer.image_url}
+
+    # Optional ping on Super Deal or significant Price Drop
+    content = ""
+    is_urgent = is_price_drop or (assessment is not None and assessment.verdict == "PEPITE")
+    if config and config.ping_on_super_deal and is_urgent:
+        if config.discord_ping_user_id:
+            uid = config.discord_ping_user_id.strip()
+            content = uid if uid.startswith(("<@", "@")) else f"<@{uid}>"
+
+    payload: dict[str, object] = {
+        "username": "GPU Watcher FR",
+        "embeds": [embed],
+    }
+    if content:
+        payload["content"] = f"{content} Nouvelle pépite détectée !"
+
+    return _post_discord_payload(webhook_url, payload)
+
+
+def send_startup_ping(
+    webhook_url: str,
+    max_6800xt: float,
+    max_7800xt: float,
+    config: Config | None = None,
+) -> bool:
     """Send a startup confirmation message to Discord."""
     if not webhook_url:
         return False
 
+    targets_desc = (
+        config.targets_summary()
+        if config
+        else f"RX 6800 XT <= {max_6800xt:.0f} EUR | RX 7800 XT <= {max_7800xt:.0f} EUR"
+    )
+    sources_desc = ", ".join(config.enabled_sources) if config else "dealabs, hfr, ldlc, ebay"
+
     payload = {
         "username": "GPU Watcher FR",
         "embeds": [
             {
-                "title": "GPU Watcher demarre (Test OK)",
+                "title": "🟢 GPU Watcher v2 démarré (Connecté)",
                 "description": (
-                    "Le bot est bien connecte a Discord !\n"
-                    f"Cibles : **RX 6800 XT <= {max_6800xt:.0f} EUR** | "
-                    f"**RX 7800 XT <= {max_7800xt:.0f} EUR**\n"
-                    "Je vais maintenant scanner les annonces recentes (y compris celles de la veille pas encore vues)."
+                    f"**Cibles actives :** {targets_desc}\n"
+                    f"**Sources parallèles :** `{sources_desc}`\n"
+                    "Suivi des **pépites Custom AIB**, **frais de port** et **baisses de prix** activé."
                 ),
-                "color": 0x95A5A6,
+                "color": 0x2ECC71,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
             }
         ],
     }
+    return _post_discord_payload(webhook_url, payload)
 
-    req = Request(
-        webhook_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "gpu-discord-watcher/1.0",
-        },
-        method="POST",
-    )
-    try:
-        with urlopen(req, timeout=10) as resp:
-            return 200 <= resp.status < 300
-    except (URLError, TimeoutError, OSError) as exc:
-        print(f"[Discord] Echec message demarrage: {exc}")
+
+def send_source_health_warning(webhook_url: str, source_name: str, failures: int, error: str) -> bool:
+    """Notify Discord once if a source fails repeatedly (e.g., 5 consecutive failures)."""
+    if not webhook_url:
         return False
+    payload = {
+        "username": "GPU Watcher FR",
+        "embeds": [
+            {
+                "title": f"⚠️ Source dégradée : {source_name}",
+                "description": (
+                    f"La source **{source_name}** a échoué **{failures} fois de suite**.\n"
+                    f"Dernière erreur : `{error[:220]}`\n"
+                    "Les autres sources continuent de fonctionner normalement."
+                ),
+                "color": 0xE67E22,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        ],
+    }
+    return _post_discord_payload(webhook_url, payload)

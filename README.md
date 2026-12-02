@@ -1,18 +1,59 @@
-# GPU Discord Watcher (RX 6800 XT & RX 7800 XT)
+# GPU Discord Watcher v2 (Multi-GPU, AIB Tiering & Deal Score)
 
-Bot de surveillance automatique qui scanne **Dealabs**, **eBay.fr** et **LDLC (Coin des Affaires / Reconditionne)** (plus les **alertes email Leboncoin** en option), filtre les offres plausibles (pas de HS, waterblock, boite vide, PC complet ou prix abusifs) et envoie chaque nouvelle offre sur ton Discord sans doublon.
+Bot Python **zéro dépendance externe** (100 % bibliothèque standard) qui surveille en parallèle les meilleures offres de cartes graphiques en France, élimine intelligemment les pièges, évalue la qualité du modèle custom (**Tier S / A / B**) et envoie des alertes enrichies sur **Discord**.
 
-## Installation en 2 minutes (aucun `pip install` requis)
+## ✨ Nouveautés
 
-1. **Creer ton Webhook Discord :**
-   - Va sur ton serveur Discord > Parametres d'un salon > **Integrations** > **Webhooks** > **Nouveau webhook** > **Copier l'URL du webhook**.
-2. **Configurer `.env` :**
-   - Copie `.env.example` en `.env`.
-   - Colle ton URL apres `DISCORD_WEBHOOK_URL=`.
-   - Ajuste `MAX_PRICE_6800XT` (defaut `450`) et `MAX_PRICE_7800XT` (defaut `530`) si besoin.
-3. **(Optionnel) Ajouter Leboncoin via alertes email :**
-   - Sur Leboncoin, sauvegarde une recherche `RX 6800 XT` / `RX 7800 XT` avec alerte email activee.
-   - Renseigne `IMAP_HOST`, `IMAP_EMAIL` et un mot de passe d'application dans `.env`.
-4. **Lancer :**
-   - Double-clique sur `start.bat` (ou lance `python main.py`).
-   - Pour tester sans envoyer sur Discord : `python main.py --once --dry-run`.
+- **8 sources scannées en parallèle** (`ThreadPoolExecutor` + compression `gzip`) :
+  - **Dealabs RSS** (`cartes-graphiques` + `composants-pc` : marchand, température `°`, miniature produit, code promo)
+  - **Amazon Europe & Deals EU (`amazon_eu`)** : capte les baisses de prix et erreurs de prix **15 à 30 min avant la France** via **mydealz.de 🇩🇪**, **Chollometro 🇪🇸**, **Pepper.it 🇮🇹** (filtrés sur les marchands livrant en France : *Amazon.de/.es/.it/.fr, Caseking, PCComponentes, Coolmod, Alternate* + forfait port FR automatique) **ET** accepte tes propres flux **Keepa RSS / CamelCamelCamel RSS** (`AMAZON_RSS_URLS`)
+  - **Hardware.fr `[VDS]`** (extraction contextuelle du prix ligne par ligne dans les topics multi-ventes, exclusion `[VENDU]` / `[EST]` + cache HTTP poli)
+  - **LDLC** (Coin des Affaires + Reconditionné, lecture HTML & `JSON-LD` avec centimes exacts)
+  - **TopAchat** & **Materiel.net** (Reconditionné / Outlet)
+  - **eBay.fr** (Achat Immédiat Europe, calcul automatique des frais de livraison + état)
+  - **Alertes Email IMAP (Leboncoin & Vinted)** (découpage individuel des emails multi-annonces, mode `BODY.PEEK` sans marquer lu en `--dry-run`)
+- **Indice de performance 1440p Ultra (`€/FPS`) & Équivalence Prix** :
+  - Base de benchmarks 1440p intégrée (`benchmarks.py` : séries RX 6000/7000/9000 & RTX 3000/4000/5000).
+  - Calcule en temps réel le **coût par FPS (`€/FPS`)** et affiche **l'équivalence directe** entre tes cibles (ex: *« RX 6800 XT à 360 € (3.21 €/FPS) ➡️ équivaut en perf/prix à une RX 7800 XT à 383 € »*).
+- **Filtrage anti-pièges multilingue (FR / DE / ES / IT / EN)** :
+  - Fini les faux rejets sur `RoHS`, `backplate métal`, `carte recherchée` ou les comparatifs `RTX` !
+  - Bloque proprement : cartes HS (`defekt`, `bastler`, `averiada`, `difettosa`, `for parts`), boîtes vides (`leere OVP`, `solo caja`, `empty box`), waterblocks seuls, PC complets/portables, annonces `[ACH]`/`[VENDU]` et vieilles `GeForce 6800` AGP.
+- **Détection AIB Custom & Deal Score (`/100`)** :
+  - Reconnaît automatiquement les meilleurs refroidissements (**Tier S** : *Sapphire Nitro+, PowerColor Red Devil, XFX MERC 319, ASUS TUF/Strix, ASRock Taichi, MSI Gaming X/Z Trio* ; **Tier A** : *Pulse, Pure, Hellhound, QICK 319, Gaming OC*…).
+  - Mention Discord optionnelle (`DISCORD_PING_USER_ID`) **uniquement** sur les **🔥 PÉPITES** ou les **📉 Baisses de prix**.
+- **Détection des baisses de prix** : re-notifie sur Discord si une annonce déjà vue baisse d'au moins `PRICE_DROP_ALERT_EUR` (défaut : `15 €`) avec l'ancien prix barré.
+- **Tableau de bord HTML interactif (`dashboard.html`)**, **export CSV**, **logs rotatifs** (`logs/watcher.log`) et **verrou anti-doublon** (`stop.bat`).
+
+---
+
+## 🚀 Installation rapide (aucun `pip install`)
+
+1. Copie `.env.example` en `.env` et colle ton `DISCORD_WEBHOOK_URL`.
+2. Ajuste tes budgets (`MAX_PRICE_6800XT`, `MAX_PRICE_7800XT`, ou ajoute d'autres cartes dans `EXTRA_TARGETS=RX 7900 GRE:560, RTX 4070 Super:540`).
+3. Lance au choix :
+   - **Mode visible** : double-clique sur `start.bat` (ou `python main.py`)
+   - **Mode silencieux en arrière-plan (Windows)** : double-clique sur `start_silent.vbs` (et `stop.bat` pour l'arrêter proprement)
+
+---
+
+## 🛠️ Commandes CLI utiles
+
+```bash
+# Tester un scan complet sans rien envoyer sur Discord (avec détail des rejets)
+python main.py --once --dry-run --verbose
+
+# Envoyer une fausse offre "Pépite" sur Discord pour vérifier le rendu de l'embed
+python main.py --test-webhook
+
+# Afficher les statistiques SQLite (meilleurs prix vus par GPU et santé des sources)
+python main.py --stats
+
+# Générer et ouvrir le tableau de bord visuel dans le navigateur
+python main.py --report --open
+
+# Exporter tout l'historique en CSV compatible Excel
+python main.py --export-csv offres_gpu.csv
+
+# Lancer les tests unitaires
+python -m unittest discover -v
+```

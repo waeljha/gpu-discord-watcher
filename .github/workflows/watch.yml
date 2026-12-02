@@ -5,6 +5,10 @@ on:
     - cron: "*/15 * * * *"
   workflow_dispatch:
 
+concurrency:
+  group: gpu-discord-watcher
+  cancel-in-progress: false
+
 jobs:
   watch:
     runs-on: ubuntu-latest
@@ -18,20 +22,43 @@ jobs:
           python-version: "3.12"
 
       - name: Restore seen offers database
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: seen_offers.db
           key: gpu-seen-${{ github.run_id }}
           restore-keys: |
             gpu-seen-
 
+      - name: Run unit tests
+        run: python -m unittest discover -q
+
       - name: Run GPU Watcher once
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          MAX_PRICE_6800XT: "450"
-          MAX_PRICE_7800XT: "530"
-          MIN_PRICE_EUR: "200"
+          DISCORD_PING_USER_ID: ${{ secrets.DISCORD_PING_USER_ID }}
+          MAX_PRICE_6800XT: ${{ vars.MAX_PRICE_6800XT || '450' }}
+          MAX_PRICE_7800XT: ${{ vars.MAX_PRICE_7800XT || '530' }}
+          MIN_PRICE_EUR: ${{ vars.MIN_PRICE_EUR || '200' }}
+          EXTRA_TARGETS: ${{ vars.EXTRA_TARGETS || '' }}
+          ENABLED_SOURCES: ${{ vars.ENABLED_SOURCES || 'dealabs,amazon_eu,hfr,ldlc,topachat,materielnet,imap' }}
+          AMAZON_RSS_URLS: ${{ secrets.AMAZON_RSS_URLS || vars.AMAZON_RSS_URLS || '' }}
           IMAP_HOST: ${{ secrets.IMAP_HOST }}
           IMAP_EMAIL: ${{ secrets.IMAP_EMAIL }}
           IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
         run: python main.py --once
+
+      - name: Save seen offers database
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: seen_offers.db
+          key: gpu-seen-${{ github.run_id }}
+
+      - name: Upload HTML Dashboard Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-dashboard
+          path: dashboard.html
+          retention-days: 5
+          if-no-files-found: ignore

@@ -1,4 +1,8 @@
 .env
 seen_offers.db
+.watcher.pid
+logs/
+dashboard.html
+*.csv
 __pycache__/
 *.pyc
