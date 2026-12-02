@@ -1,0 +1,37 @@
+name: GPU Watcher 24/7
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore seen offers database
+        uses: actions/cache@v4
+        with:
+          path: seen_offers.db
+          key: gpu-seen-${{ github.run_id }}
+          restore-keys: |
+            gpu-seen-
+
+      - name: Run GPU Watcher once
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          MAX_PRICE_6800XT: "450"
+          MAX_PRICE_7800XT: "530"
+          MIN_PRICE_EUR: "200"
+          IMAP_HOST: ${{ secrets.IMAP_HOST }}
+          IMAP_EMAIL: ${{ secrets.IMAP_EMAIL }}
+          IMAP_PASSWORD: ${{ secrets.IMAP_PASSWORD }}
+        run: python main.py --once

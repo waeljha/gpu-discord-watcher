@@ -1,0 +1,4 @@
+.env
+seen_offers.db
+__pycache__/
+*.pyc
