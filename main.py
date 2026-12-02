@@ -256,10 +256,11 @@ def run_once(
                 store.set_meta("last_digest_date", today_paris)
                 logger.info("[Discord] Bilan quotidien de 20h envoyé (%s).", today_paris)
 
-        # 2. Scan summary heartbeat (muted when 0 offers during 02:00-06:30 quiet hours)
+        # 2. Scan summary heartbeat (muted when 0 offers during 02:00-06:30 quiet hours, UNLESS triggered manually)
         if config.heartbeat_on_run:
+            is_manual_trigger = os.getenv("GITHUB_EVENT_NAME", "").strip() == "workflow_dispatch"
             in_quiet = is_quiet_time(config.quiet_hours)
-            if sent_count == 0 and in_quiet:
+            if sent_count == 0 and in_quiet and not is_manual_trigger:
                 logger.info(
                     "Mode nuit calme (%s, heure de Paris) : compte-rendu '0 offre' masqué.",
                     config.quiet_hours,
