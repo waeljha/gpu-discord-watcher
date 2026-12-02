@@ -36,6 +36,7 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_PING_USER_ID: ${{ secrets.DISCORD_PING_USER_ID }}
+          DISCORD_HEARTBEAT_ON_RUN: ${{ vars.DISCORD_HEARTBEAT_ON_RUN || 'true' }}
           MAX_PRICE_6800XT: ${{ vars.MAX_PRICE_6800XT || '450' }}
           MAX_PRICE_7800XT: ${{ vars.MAX_PRICE_7800XT || '530' }}
           MIN_PRICE_EUR: ${{ vars.MIN_PRICE_EUR || '200' }}

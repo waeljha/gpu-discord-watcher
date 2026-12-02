@@ -16,6 +16,7 @@ from config import Config
 from dashboard import generate_dashboard_html
 from discord_sender import (
     send_discord_alert,
+    send_scan_summary,
     send_source_health_warning,
     send_startup_ping,
 )
@@ -233,6 +234,17 @@ def run_once(
 
     if verbose:
         logger.debug("Bilan filtrage : %d retenue(s), %d écartée(s).", sent_count, rejected_count)
+
+    if not dry_run and config.heartbeat_on_run and config.discord_webhook_url:
+        sources_ok = sum(1 for rep in reports if not rep.error)
+        send_scan_summary(
+            config.discord_webhook_url,
+            sources_ok=sources_ok,
+            sources_total=len(reports),
+            raw_offers=len(offers),
+            sent_count=sent_count,
+            config=config,
+        )
 
     return sent_count
 

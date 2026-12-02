@@ -171,6 +171,7 @@ class Config:
     extra_targets_raw: str = ""
     discord_ping_user_id: str = ""
     ping_on_super_deal: bool = True
+    heartbeat_on_run: bool = True
     super_deal_discount_pct: float = 12.0
     price_drop_alert_eur: float = 15.0
     include_shipping_in_max: bool = True
@@ -242,6 +243,7 @@ class Config:
             extra_targets_raw=extra_raw,
             discord_ping_user_id=os.getenv("DISCORD_PING_USER_ID", "").strip(),
             ping_on_super_deal=_parse_bool(os.getenv("PING_ON_SUPER_DEAL", "true"), default=True),
+            heartbeat_on_run=_parse_bool(os.getenv("DISCORD_HEARTBEAT_ON_RUN", "true"), default=True),
             super_deal_discount_pct=float(os.getenv("SUPER_DEAL_DISCOUNT_PCT", "12") or "12"),
             price_drop_alert_eur=float(os.getenv("PRICE_DROP_ALERT_EUR", "15") or "15"),
             include_shipping_in_max=_parse_bool(

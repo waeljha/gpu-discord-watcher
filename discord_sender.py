@@ -217,6 +217,46 @@ def send_startup_ping(
     return _post_discord_payload(webhook_url, payload)
 
 
+def send_scan_summary(
+    webhook_url: str,
+    *,
+    sources_ok: int,
+    sources_total: int,
+    raw_offers: int,
+    sent_count: int,
+    config: Config | None = None,
+) -> bool:
+    """Send a compact status embed to Discord after each scan cycle."""
+    if not webhook_url:
+        return False
+
+    if sent_count > 0:
+        title = f"✅ Scan terminé — {sent_count} nouvelle(s) alerte(s) envoyée(s)"
+        color = 0x2ECC71
+    else:
+        title = "🔄 Scan terminé — Aucune nouvelle offre dans le budget"
+        color = 0x5865F2
+
+    targets_desc = config.targets_summary() if config else "RX 6800 XT / RX 7800 XT"
+    payload = {
+        "username": "GPU Watcher FR",
+        "embeds": [
+            {
+                "title": title,
+                "description": (
+                    f"**Sources OK :** {sources_ok}/{sources_total} • "
+                    f"**Annonces analysées :** {raw_offers}\n"
+                    f"**Cibles :** {targets_desc}"
+                ),
+                "color": color,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "footer": {"text": "GPU Watcher • Compte-rendu automatique de scan"},
+            }
+        ],
+    }
+    return _post_discord_payload(webhook_url, payload)
+
+
 def send_source_health_warning(webhook_url: str, source_name: str, failures: int, error: str) -> bool:
     """Notify Discord once if a source fails repeatedly (e.g., 5 consecutive failures)."""
     if not webhook_url:
