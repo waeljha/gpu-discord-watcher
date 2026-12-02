@@ -191,24 +191,31 @@ def send_discord_alert(
     if offer.image_url and offer.image_url.startswith(("https://", "http://")):
         embed["thumbnail"] = {"url": offer.image_url}
 
-    # Optional ping on Super Deal, Price Drop, or All-Time Record (never on PRESQUE near-misses)
+    # Ping on any valid deal in budget (BON, TRES_BON, PEPITE, Price Drop, Record) — silent on PRESQUE near-misses
     content = ""
-    is_urgent = (
+    is_good_deal = (
         is_price_drop
         or (market_ctx is not None and market_ctx.is_record_low)
-        or (assessment is not None and assessment.verdict == "PEPITE")
+        or (assessment is None)
+        or (assessment.verdict in ("PEPITE", "TRES_BON", "BON"))
     )
-    if config and config.ping_on_super_deal and is_urgent:
-        if config.discord_ping_user_id:
-            uid = config.discord_ping_user_id.strip()
-            content = uid if uid.startswith(("<@", "@")) else f"<@{uid}>"
+    if config and config.ping_on_super_deal and is_good_deal:
+        uid = (config.discord_ping_user_id or "@everyone").strip()
+        mention = uid if uid.startswith(("<@", "@")) else f"<@{uid}>"
+        if assessment and assessment.verdict == "PEPITE":
+            content = f"{mention} 🔥 **Pépite GPU détectée !**"
+        elif is_price_drop:
+            content = f"{mention} 📉 **Baisse de prix GPU !**"
+        else:
+            content = f"{mention} 🎯 **Bonne offre GPU dans ton budget !**"
 
     payload: dict[str, object] = {
         "username": "GPU Watcher FR",
         "embeds": [embed],
+        "allowed_mentions": {"parse": ["everyone", "users"]},
     }
     if content:
-        payload["content"] = f"{content} Nouvelle pépite détectée !"
+        payload["content"] = content
 
     return _post_discord_payload(webhook_url, payload)
 

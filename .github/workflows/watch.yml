@@ -35,7 +35,7 @@ jobs:
       - name: Run GPU Watcher once
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          DISCORD_PING_USER_ID: ${{ secrets.DISCORD_PING_USER_ID }}
+          DISCORD_PING_USER_ID: ${{ secrets.DISCORD_PING_USER_ID || '@everyone' }}
           DISCORD_HEARTBEAT_ON_RUN: ${{ vars.DISCORD_HEARTBEAT_ON_RUN || 'true' }}
           QUIET_HOURS: ${{ vars.QUIET_HOURS || 'off' }}
           DAILY_DIGEST_TIME: ${{ vars.DAILY_DIGEST_TIME || '20:00' }}

@@ -274,7 +274,7 @@ class Config:
     imap_password: str
     db_path: Path
     extra_targets_raw: str = ""
-    discord_ping_user_id: str = ""
+    discord_ping_user_id: str = "@everyone"
     ping_on_super_deal: bool = True
     heartbeat_on_run: bool = True
     quiet_hours: str = "off"
@@ -368,7 +368,7 @@ class Config:
             imap_password=os.getenv("IMAP_PASSWORD", "").strip(),
             db_path=root / "seen_offers.db",
             extra_targets_raw=extra_raw,
-            discord_ping_user_id=os.getenv("DISCORD_PING_USER_ID", "").strip(),
+            discord_ping_user_id=os.getenv("DISCORD_PING_USER_ID", "@everyone").strip() or "@everyone",
             ping_on_super_deal=_parse_bool(os.getenv("PING_ON_SUPER_DEAL", "true"), default=True),
             heartbeat_on_run=_parse_bool(os.getenv("DISCORD_HEARTBEAT_ON_RUN", "true"), default=True),
             quiet_hours=quiet_hours,
