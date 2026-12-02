@@ -37,7 +37,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_PING_USER_ID: ${{ secrets.DISCORD_PING_USER_ID }}
           DISCORD_HEARTBEAT_ON_RUN: ${{ vars.DISCORD_HEARTBEAT_ON_RUN || 'true' }}
-          QUIET_HOURS: ${{ vars.QUIET_HOURS || '02:00-06:30' }}
+          QUIET_HOURS: ${{ vars.QUIET_HOURS || 'off' }}
           DAILY_DIGEST_TIME: ${{ vars.DAILY_DIGEST_TIME || '20:00' }}
           NEAR_BUDGET_EUR: ${{ vars.NEAR_BUDGET_EUR || '25' }}
           CHECK_INTERVAL_SECONDS: "900"

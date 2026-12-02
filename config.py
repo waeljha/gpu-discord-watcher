@@ -277,7 +277,7 @@ class Config:
     discord_ping_user_id: str = ""
     ping_on_super_deal: bool = True
     heartbeat_on_run: bool = True
-    quiet_hours: str = "02:00-06:30"
+    quiet_hours: str = "off"
     daily_digest_time: str = "20:00"
     near_budget_eur: float = 25.0
     super_deal_discount_pct: float = 12.0
@@ -345,7 +345,7 @@ class Config:
             u.strip() for u in re.split(r"[,;]", raw_amz_rss) if u.strip()
         )
 
-        quiet_hours = str(ov.get("quiet_hours") or os.getenv("QUIET_HOURS", "02:00-06:30")).strip()
+        quiet_hours = str(ov.get("quiet_hours") or os.getenv("QUIET_HOURS", "off")).strip()
         daily_digest = str(
             ov.get("daily_digest_time") or os.getenv("DAILY_DIGEST_TIME", "20:00")
         ).strip()
