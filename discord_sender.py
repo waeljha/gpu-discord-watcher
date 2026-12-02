@@ -224,6 +224,7 @@ def send_scan_summary(
     sources_total: int,
     raw_offers: int,
     sent_count: int,
+    next_scan_seconds: int | None = None,
     config: Config | None = None,
 ) -> bool:
     """Send a compact status embed to Discord after each scan cycle."""
@@ -238,16 +239,20 @@ def send_scan_summary(
         color = 0x5865F2
 
     targets_desc = config.targets_summary() if config else "RX 6800 XT / RX 7800 XT"
+    lines = [
+        f"**Sources OK :** {sources_ok}/{sources_total} • **Annonces analysées :** {raw_offers}",
+        f"**Cibles :** {targets_desc}",
+    ]
+    if next_scan_seconds and next_scan_seconds > 0:
+        next_ts = int(time.time()) + int(next_scan_seconds)
+        lines.append(f"⏳ **Prochain scan :** <t:{next_ts}:R> (à <t:{next_ts}:T>)")
+
     payload = {
         "username": "GPU Watcher FR",
         "embeds": [
             {
                 "title": title,
-                "description": (
-                    f"**Sources OK :** {sources_ok}/{sources_total} • "
-                    f"**Annonces analysées :** {raw_offers}\n"
-                    f"**Cibles :** {targets_desc}"
-                ),
+                "description": "\n".join(lines),
                 "color": color,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "footer": {"text": "GPU Watcher • Compte-rendu automatique de scan"},

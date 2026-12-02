@@ -243,6 +243,7 @@ def run_once(
             sources_total=len(reports),
             raw_offers=len(offers),
             sent_count=sent_count,
+            next_scan_seconds=config.check_interval_seconds,
             config=config,
         )
 
