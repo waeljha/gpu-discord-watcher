@@ -20,7 +20,12 @@ Bot Python **zéro dépendance externe** (100 % bibliothèque standard) qui surv
   - Bloque proprement : cartes HS (`defekt`, `bastler`, `averiada`, `difettosa`, `for parts`), boîtes vides (`leere OVP`, `solo caja`, `empty box`), waterblocks seuls, PC complets/portables, annonces `[ACH]`/`[VENDU]` et vieilles `GeForce 6800` AGP.
 - **Détection AIB Custom & Deal Score (`/100`)** :
   - Reconnaît automatiquement les meilleurs refroidissements (**Tier S** : *Sapphire Nitro+, PowerColor Red Devil, XFX MERC 319, ASUS TUF/Strix, ASRock Taichi, MSI Gaming X/Z Trio* ; **Tier A** : *Pulse, Pure, Hellhound, QICK 319, Gaming OC*…).
-  - Mention Discord optionnelle (`DISCORD_PING_USER_ID`) **uniquement** sur les **🔥 PÉPITES** ou les **📉 Baisses de prix**.
+  - Mention Discord optionnelle (`DISCORD_PING_USER_ID`) **uniquement** sur les **🔥 PÉPITES**, **🏆 Records Historiques** ou **📉 Baisses de prix**.
+- **👀 Alerte « À 2 doigts du budget » (`NEAR_BUDGET_EUR=25`)** : ne rate plus une carte **Neuve** ou **Tier S** qui dépasse ton plafond de quelques euros seulement.
+- **🧠 Comparateur Neuf vs Occasion & 🏆 Record Historique** : compare chaque carte d'occasion aux offres neuves vues sur les 14 derniers jours et signale les records historiques battus.
+- **🛡️ Détecteur de Confiance / Anti-Arnaque** : repère les signaux rassurants (*facture, garantie, boîte complète, jamais miné*) et les red flags (*PayPal entre proches, virement imposé, prix anormalement bas*).
+- **🌙 Mode Nuit Calme (`02:00-06:30` heure de Paris) & 🌆 Bilan Quotidien à `20:00`** : coupe le compte-rendu « 0 offre » la nuit tout en laissant passer les vraies pépites, et poste chaque soir à 20h le récapitulatif des prix planchers.
+- **🎮 Mode Bot Discord Interactif optionnel (`discord_bot.py`)** : Slash commands `/scan`, `/stats`, `/budget`, `/ajouter`, `/silence` + bouton **`🔕 Ignorer cette annonce`** sous chaque carte.
 - **Détection des baisses de prix** : re-notifie sur Discord si une annonce déjà vue baisse d'au moins `PRICE_DROP_ALERT_EUR` (défaut : `15 €`) avec l'ancien prix barré.
 - **Tableau de bord HTML interactif (`dashboard.html`)**, **export CSV**, **logs rotatifs** (`logs/watcher.log`) et **verrou anti-doublon** (`stop.bat`).
 

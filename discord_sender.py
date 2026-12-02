@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 
 from config import Config
 from filters import DealAssessment, Offer
+from storage import MarketContext
 
 logger = logging.getLogger("gpu_watcher.discord")
 
@@ -71,6 +72,7 @@ def send_discord_alert(
     model: str,
     *,
     assessment: DealAssessment | None = None,
+    market_ctx: MarketContext | None = None,
     is_price_drop: bool = False,
     previous_price: float | None = None,
     config: Config | None = None,
@@ -93,10 +95,19 @@ def send_discord_alert(
     else:
         price_str = "Prix inconnu"
 
+    if market_ctx and market_ctx.is_record_low and market_ctx.previous_record_eur is not None:
+        price_str += f"\n🏆 **RECORD BATTU** *(ex-min : {market_ctx.previous_record_eur:.0f} €)*"
+
     # Dynamic embed color & prefix
-    if is_price_drop:
+    if market_ctx and market_ctx.is_record_low:
+        color = 0xFFD700  # Gold for All-Time Record Low
+        prefix = f"🏆 [RECORD • {model}]"
+    elif is_price_drop:
         color = 0x9B59B6  # Purple for price drop
         prefix = f"📉 [BAISSE DE PRIX • {model}]"
+    elif assessment and assessment.verdict == "PRESQUE":
+        color = 0xF1C40F  # Amber for near-budget
+        prefix = f"👀 [À 2 DOIGTS • {model}]"
     elif assessment and assessment.verdict == "PEPITE":
         color = 0xFF6B35  # Vibrant orange/gold for super deals
         prefix = f"🔥 [{model}]"
@@ -143,12 +154,28 @@ def send_discord_alert(
                     "inline": True,
                 }
             )
+        fields.append(
+            {
+                "name": "🛡️ Confiance",
+                "value": assessment.trust.summary,
+                "inline": True,
+            }
+        )
 
     if offer.condition:
         fields.append({"name": "📦 État", "value": offer.condition, "inline": True})
 
     if offer.promo_code:
         fields.append({"name": "🎟️ Code Promo", "value": f"`{offer.promo_code}`", "inline": True})
+
+    if market_ctx and market_ctx.new_vs_used_note:
+        fields.append(
+            {
+                "name": "🧠 Comparateur Neuf vs Occasion",
+                "value": market_ctx.new_vs_used_note,
+                "inline": False,
+            }
+        )
 
     embed: dict[str, object] = {
         "title": f"{prefix} {offer.title[:190]}",
@@ -157,16 +184,20 @@ def send_discord_alert(
         "fields": fields,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "footer": {
-            "text": "GPU Watcher v2 • Vérifie toujours l'annonce et le vendeur avant achat"
+            "text": "GPU Watcher • Vérifie toujours l'annonce et le vendeur avant achat"
         },
     }
 
     if offer.image_url and offer.image_url.startswith(("https://", "http://")):
         embed["thumbnail"] = {"url": offer.image_url}
 
-    # Optional ping on Super Deal or significant Price Drop
+    # Optional ping on Super Deal, Price Drop, or All-Time Record (never on PRESQUE near-misses)
     content = ""
-    is_urgent = is_price_drop or (assessment is not None and assessment.verdict == "PEPITE")
+    is_urgent = (
+        is_price_drop
+        or (market_ctx is not None and market_ctx.is_record_low)
+        or (assessment is not None and assessment.verdict == "PEPITE")
+    )
     if config and config.ping_on_super_deal and is_urgent:
         if config.discord_ping_user_id:
             uid = config.discord_ping_user_id.strip()
@@ -245,7 +276,12 @@ def send_scan_summary(
     ]
     if next_scan_seconds and next_scan_seconds > 0:
         next_ts = int(time.time()) + int(next_scan_seconds)
-        lines.append(f"⏳ **Prochain scan :** <t:{next_ts}:R> (à <t:{next_ts}:T>)")
+        quiet_note = (
+            f" • 🌙 Silence auto `{config.quiet_hours}`"
+            if (config and config.quiet_hours)
+            else ""
+        )
+        lines.append(f"⏳ **Prochain scan :** <t:{next_ts}:R> (à <t:{next_ts}:T>){quiet_note}")
 
     payload = {
         "username": "GPU Watcher FR",
@@ -256,6 +292,57 @@ def send_scan_summary(
                 "color": color,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "footer": {"text": "GPU Watcher • Compte-rendu automatique de scan"},
+            }
+        ],
+    }
+    return _post_discord_payload(webhook_url, payload)
+
+
+def send_daily_digest(
+    webhook_url: str,
+    digest_data: dict,
+    config: Config | None = None,
+) -> bool:
+    """Send the 20:00 evening market recap embed to Discord."""
+    if not webhook_url:
+        return False
+
+    count_24h = int(digest_data.get("count_24h") or 0)
+    floors = digest_data.get("floors") or []
+    top_deals = digest_data.get("top_deals") or []
+
+    floor_lines = []
+    for f in floors:
+        w_low = f"{f['week_low']:.0f} €" if f.get("week_low") is not None else "—"
+        floor_lines.append(
+            f"• **{f['model']}** : Record **{f['all_time_low']:.0f} €** | 7j : {w_low} ({f['total_seen']} vues)"
+        )
+    floors_text = "\n".join(floor_lines) if floor_lines else "Pas encore d'historique enregistré."
+
+    deal_lines = []
+    for idx, d in enumerate(top_deals, start=1):
+        ratio_txt = f" • {d['eur_per_fps']:.2f} €/FPS" if d.get("eur_per_fps") else ""
+        deal_lines.append(
+            f"{idx}. **[{d['model']}]** [{d['title'][:55]}]({d['url']}) — "
+            f"**{d['price_eur']:.0f} €**{ratio_txt} *(Score {d['score']}/100)*"
+        )
+    deals_text = "\n".join(deal_lines) if deal_lines else "Aucune pépite enregistrée sur les dernières 24h."
+
+    payload = {
+        "username": "GPU Watcher FR",
+        "embeds": [
+            {
+                "title": f"🌆 Bilan Quotidien GPU Watcher — {count_24h} offre(s) sur 24h",
+                "description": (
+                    f"Récapitulatif du marché sur tes cibles (**{config.targets_summary() if config else ''}**)."
+                ),
+                "color": 0x1ABC9C,
+                "fields": [
+                    {"name": "📉 Prix Planchers Observés", "value": floors_text, "inline": False},
+                    {"name": "🏆 Meilleures Offres Récentes", "value": deals_text, "inline": False},
+                ],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "footer": {"text": "GPU Watcher • Rapport quotidien automatique de 20h"},
             }
         ],
     }

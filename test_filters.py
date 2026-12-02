@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 
 from benchmarks import compute_perf_metrics, lookup_1440p_fps
-from config import Config, _strip_inline_comment
+from config import Config, _strip_inline_comment, is_digest_due, is_quiet_time, save_runtime_overrides
 from dashboard import generate_dashboard_html
 from filters import (
     Offer,
@@ -355,6 +356,114 @@ class StorageAndSourcesTests(unittest.TestCase):
         for trap in eu_traps:
             ok, _, _ = is_plausible_offer(trap, cfg)
             self.assertFalse(ok, f"Should reject EU trap: {trap.title}")
+
+    def test_quiet_hours_2h_to_6h30_and_20h_digest(self) -> None:
+        win = "02:00-06:30"
+        self.assertFalse(is_quiet_time(win, datetime(2026, 12, 2, 1, 59)))
+        self.assertTrue(is_quiet_time(win, datetime(2026, 12, 2, 2, 0)))
+        self.assertTrue(is_quiet_time(win, datetime(2026, 12, 2, 4, 15)))
+        self.assertTrue(is_quiet_time(win, datetime(2026, 12, 2, 6, 29)))
+        self.assertFalse(is_quiet_time(win, datetime(2026, 12, 2, 6, 30)))
+
+        due_before, _ = is_digest_due("20:00", "", datetime(2026, 12, 2, 19, 55))
+        self.assertFalse(due_before)
+        due_at, d_str = is_digest_due("20:00", "", datetime(2026, 12, 2, 20, 10))
+        self.assertTrue(due_at)
+        self.assertEqual(d_str, "2026-12-02")
+        # Already sent today -> False
+        due_again, _ = is_digest_due("20:00", "2026-12-02", datetime(2026, 12, 2, 20, 25))
+        self.assertFalse(due_again)
+
+    def test_near_budget_and_seller_trust_analysis(self) -> None:
+        cfg = _test_config()
+        # Tier S Nitro+ at 542 EUR (12 EUR over 530 EUR max, within 25 EUR near-budget) -> PRESQUE!
+        near_tier_s = Offer(
+            "nb1",
+            "Dealabs",
+            "Sapphire Nitro+ RX 7800 XT 16 Go",
+            542.0,
+            "https://example.com/nb1",
+            condition="Occasion",
+        )
+        res_near = assess_offer(near_tier_s, cfg)
+        self.assertTrue(res_near.is_valid)
+        self.assertTrue(res_near.is_near_miss)
+        self.assertEqual(res_near.verdict, "PRESQUE")
+
+        # Generic used non-Tier-S card at 542 EUR -> Rejected!
+        generic_over = Offer(
+            "nb2",
+            "Leboncoin (Alerte Email)",
+            "Carte RX 7800 XT occasion",
+            542.0,
+            "https://example.com/nb2",
+            condition="Occasion",
+        )
+        self.assertFalse(assess_offer(generic_over, cfg).is_valid)
+
+        # Red flag scam detection (PayPal entre proches)
+        scam_like = Offer(
+            "sc1",
+            "Leboncoin (Alerte Email)",
+            "RX 7800 XT Pulse",
+            390.0,
+            "https://example.com/sc1",
+            details="Paiement PayPal entre proches uniquement, pas de paiement leboncoin.",
+            condition="Occasion",
+        )
+        res_scam = assess_offer(scam_like, cfg)
+        self.assertTrue(res_scam.is_valid)
+        self.assertEqual(res_scam.trust.level, "WARN")
+        self.assertNotEqual(res_scam.verdict, "PEPITE")  # Never crown a shady ad PEPITE!
+
+        # High trust HFR ad with invoice & warranty
+        trusted = Offer(
+            "tr1",
+            "Hardware.fr",
+            "[VDS] Sapphire Pulse RX 6800 XT",
+            360.0,
+            "https://example.com/tr1",
+            details="Vendue en boîte complète avec facture fournie, encore sous garantie, jamais miné.",
+            condition="Occasion",
+        )
+        res_trusted = assess_offer(trusted, cfg)
+        self.assertEqual(res_trusted.trust.level, "HIGH")
+
+    def test_market_context_new_vs_used_record_and_ignore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            store = OfferStore(tmp_dir / "ctx.db")
+            # Seed a Neuf RX 6800 XT at 415 EUR
+            store.mark_seen(
+                "new1",
+                "Dealabs",
+                "XFX RX 6800 XT",
+                415.0,
+                "https://example.com/new1",
+                model="RX 6800 XT",
+                condition="Neuf",
+                score=78,
+                verdict="PEPITE",
+            )
+
+            # 1) Used RX 6800 XT at 390 EUR -> New-vs-Used note (+25 EUR for Neuf) + All-Time Record Low!
+            ctx = store.get_market_context("RX 6800 XT", 390.0, "Occasion", exclude_offer_id="used1")
+            self.assertTrue(ctx.is_record_low)
+            self.assertEqual(ctx.previous_record_eur, 415.0)
+            self.assertIn("415 €", ctx.new_vs_used_note)
+
+            # 2) Ignore button persistence
+            store.ignore_offer("spam1")
+            self.assertFalse(store.evaluate_notification("spam1", 350.0).should_notify)
+
+            # 3) Runtime overrides (used by /budget & /silence slash commands)
+            save_runtime_overrides(
+                tmp_dir / "overrides.json",
+                {"max_price_7800xt": 495, "quiet_hours": "01:30-07:00"},
+            )
+            loaded = Config.load(tmp_dir)
+            self.assertEqual(loaded.max_price_7800xt, 495.0)
+            self.assertEqual(loaded.quiet_hours, "01:30-07:00")
 
 
 if __name__ == "__main__":

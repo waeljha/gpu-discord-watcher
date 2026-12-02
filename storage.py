@@ -18,6 +18,13 @@ class NotificationDecision:
     previous_price: float | None = None
 
 
+@dataclass(frozen=True)
+class MarketContext:
+    is_record_low: bool = False
+    previous_record_eur: float | None = None
+    new_vs_used_note: str = ""
+
+
 class OfferStore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -109,6 +116,24 @@ class OfferStore:
                 """
             )
 
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ignored_offers (
+                    offer_id TEXT PRIMARY KEY,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS meta_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+
     def has_seen(self, offer_id: str) -> bool:
         with self._connect() as conn:
             row = conn.execute(
@@ -117,6 +142,156 @@ class OfferStore:
             ).fetchone()
             return row is not None
 
+    def ignore_offer(self, offer_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO ignored_offers (offer_id) VALUES (?)",
+                (offer_id,),
+            )
+
+    def is_ignored(self, offer_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM ignored_offers WHERE offer_id = ?",
+                (offer_id,),
+            ).fetchone()
+            return row is not None
+
+    def get_meta(self, key: str, default: str = "") -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM meta_state WHERE key = ?",
+                (key,),
+            ).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO meta_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+
+    def get_market_context(
+        self,
+        model: str,
+        effective_price: float | None,
+        condition: str,
+        exclude_offer_id: str = "",
+    ) -> MarketContext:
+        """Compute All-Time Low status and New-vs-Used comparison against recent deals."""
+        if not model or effective_price is None:
+            return MarketContext()
+
+        with self._connect() as conn:
+            rec_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt, MIN(COALESCE(lowest_price_eur, price_eur)) AS min_p
+                FROM seen_offers
+                WHERE model = ? AND offer_id != ? AND price_eur IS NOT NULL
+                """,
+                (model, exclude_offer_id),
+            ).fetchone()
+
+            is_record = False
+            prev_record: float | None = None
+            if rec_row and int(rec_row["cnt"] or 0) >= 1 and rec_row["min_p"] is not None:
+                prev_record = float(rec_row["min_p"])
+                if effective_price < prev_record:
+                    is_record = True
+
+            # Compare Used/Refurbished offers against recent Neuf offers (last 14 days)
+            note = ""
+            if "neuf" not in condition.lower():
+                new_row = conn.execute(
+                    """
+                    SELECT MIN(COALESCE(lowest_price_eur, price_eur)) AS best_new, source
+                    FROM seen_offers
+                    WHERE model = ?
+                      AND LOWER(condition) LIKE '%neuf%'
+                      AND price_eur IS NOT NULL
+                      AND created_at >= datetime('now', '-14 days')
+                    """,
+                    (model,),
+                ).fetchone()
+                if new_row and new_row["best_new"] is not None:
+                    best_new = float(new_row["best_new"])
+                    src = str(new_row["source"] or "Marchand")
+                    diff = best_new - effective_price
+                    if diff <= 0:
+                        note = (
+                            f"⚠️ Vue **NEUVE moins chère** récemment à **{best_new:.0f} €** ({src}) !"
+                        )
+                    elif diff <= 45.0:
+                        note = (
+                            f"💡 Vue **NEUVE** récemment à **{best_new:.0f} €** chez {src} "
+                            f"(+{diff:.0f} € seulement pour du neuf garanti 2 ans)."
+                        )
+
+            return MarketContext(
+                is_record_low=is_record,
+                previous_record_eur=prev_record,
+                new_vs_used_note=note,
+            )
+
+    def get_daily_digest_data(self) -> dict[str, Any]:
+        """Collect 24h summary & market floors for the 20:00 evening digest."""
+        with self._connect() as conn:
+            count_24h = conn.execute(
+                "SELECT COUNT(*) AS c FROM seen_offers WHERE created_at >= datetime('now', '-1 day')"
+            ).fetchone()["c"]
+
+            top_deals = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT model, title, price_eur, eur_per_fps, score, source, url
+                    FROM seen_offers
+                    WHERE created_at >= datetime('now', '-1 day') AND price_eur IS NOT NULL
+                    ORDER BY score DESC, price_eur ASC
+                    LIMIT 3
+                    """
+                ).fetchall()
+            ]
+            if not top_deals:
+                top_deals = [
+                    dict(r)
+                    for r in conn.execute(
+                        """
+                        SELECT model, title, price_eur, eur_per_fps, score, source, url
+                        FROM seen_offers
+                        WHERE price_eur IS NOT NULL
+                        ORDER BY score DESC, price_eur ASC
+                        LIMIT 3
+                        """
+                    ).fetchall()
+                ]
+
+            floors = [
+                dict(r)
+                for r in conn.execute(
+                    """
+                    SELECT
+                        model,
+                        ROUND(MIN(COALESCE(lowest_price_eur, price_eur)), 2) AS all_time_low,
+                        ROUND(MIN(CASE WHEN created_at >= datetime('now', '-7 days') THEN price_eur END), 2) AS week_low,
+                        COUNT(*) AS total_seen
+                    FROM seen_offers
+                    WHERE model != '' AND price_eur IS NOT NULL
+                    GROUP BY model
+                    ORDER BY model ASC
+                    """
+                ).fetchall()
+            ]
+            return {
+                "count_24h": int(count_24h or 0),
+                "top_deals": top_deals,
+                "floors": floors,
+            }
+
     def evaluate_notification(
         self,
         offer_id: str,
@@ -124,6 +299,9 @@ class OfferStore:
         min_drop_eur: float = 15.0,
     ) -> NotificationDecision:
         """Decide if an offer is brand new or experienced a significant price drop."""
+        if self.is_ignored(offer_id):
+            return NotificationDecision(should_notify=False, is_price_drop=False)
+
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT price_eur, lowest_price_eur FROM seen_offers WHERE offer_id = ?",

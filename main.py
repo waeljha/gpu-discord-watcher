@@ -12,9 +12,10 @@ import sys
 import time
 import webbrowser
 
-from config import Config
+from config import Config, is_digest_due, is_quiet_time
 from dashboard import generate_dashboard_html
 from discord_sender import (
+    send_daily_digest,
     send_discord_alert,
     send_scan_summary,
     send_source_health_warning,
@@ -204,11 +205,19 @@ def run_once(
             sent_count += 1
             continue
 
+        market_ctx = store.get_market_context(
+            assessment.model,
+            assessment.effective_price,
+            offer.condition,
+            exclude_offer_id=offer.offer_id,
+        )
+
         if send_discord_alert(
             config.discord_webhook_url,
             offer,
             assessment.model,
             assessment=assessment,
+            market_ctx=market_ctx,
             is_price_drop=decision.is_price_drop,
             previous_price=decision.previous_price,
             config=config,
@@ -235,17 +244,37 @@ def run_once(
     if verbose:
         logger.debug("Bilan filtrage : %d retenue(s), %d écartée(s).", sent_count, rejected_count)
 
-    if not dry_run and config.heartbeat_on_run and config.discord_webhook_url:
-        sources_ok = sum(1 for rep in reports if not rep.error)
-        send_scan_summary(
-            config.discord_webhook_url,
-            sources_ok=sources_ok,
-            sources_total=len(reports),
-            raw_offers=len(offers),
-            sent_count=sent_count,
-            next_scan_seconds=config.check_interval_seconds,
-            config=config,
+    if not dry_run and config.discord_webhook_url:
+        # 1. Evening 20:00 Daily Digest (once per day, Europe/Paris time)
+        digest_due, today_paris = is_digest_due(
+            config.daily_digest_time, store.get_meta("last_digest_date")
         )
+        if digest_due and today_paris:
+            if send_daily_digest(
+                config.discord_webhook_url, store.get_daily_digest_data(), config=config
+            ):
+                store.set_meta("last_digest_date", today_paris)
+                logger.info("[Discord] Bilan quotidien de 20h envoyé (%s).", today_paris)
+
+        # 2. Scan summary heartbeat (muted when 0 offers during 02:00-06:30 quiet hours)
+        if config.heartbeat_on_run:
+            in_quiet = is_quiet_time(config.quiet_hours)
+            if sent_count == 0 and in_quiet:
+                logger.info(
+                    "Mode nuit calme (%s, heure de Paris) : compte-rendu '0 offre' masqué.",
+                    config.quiet_hours,
+                )
+            else:
+                sources_ok = sum(1 for rep in reports if not rep.error)
+                send_scan_summary(
+                    config.discord_webhook_url,
+                    sources_ok=sources_ok,
+                    sources_total=len(reports),
+                    raw_offers=len(offers),
+                    sent_count=sent_count,
+                    next_scan_seconds=config.check_interval_seconds,
+                    config=config,
+                )
 
     return sent_count
 

@@ -49,6 +49,19 @@ class AibInfo:
 
 
 @dataclass(frozen=True)
+class TrustInfo:
+    level: str  # "HIGH", "NORMAL", "WARN"
+    badge: str
+    notes: tuple[str, ...] = ()
+
+    @property
+    def summary(self) -> str:
+        if not self.notes:
+            return self.badge
+        return f"{self.badge} ({', '.join(self.notes[:3])})"
+
+
+@dataclass(frozen=True)
 class DealAssessment:
     is_valid: bool
     reason: str
@@ -58,10 +71,12 @@ class DealAssessment:
     discount_eur: float = 0.0
     discount_pct: float = 0.0
     score: int = 0  # 0..100
-    verdict: str = ""  # "PEPITE", "TRES_BON", "BON", or ""
+    verdict: str = ""  # "PEPITE", "TRES_BON", "BON", "PRESQUE", or ""
     verdict_label: str = ""
+    is_near_miss: bool = False
     aib: AibInfo = AibInfo("", "", "")
     perf: PerfMetrics | None = None
+    trust: TrustInfo = TrustInfo("NORMAL", "🔎 Standard")
 
 
 # Vintage / mobile traps removed prior to target GPU matching
@@ -325,6 +340,77 @@ def extract_contextual_price(
     return parse_price_eur(text, allow_hfr_shorthand=allow_hfr_shorthand)
 
 
+_PRO_SOURCES = (
+    "dealabs",
+    "deals europe",
+    "amazon europe",
+    "ldlc",
+    "topachat",
+    "materiel.net",
+)
+
+_TRUST_RED_FLAGS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("paiement entre proches exigé", re.compile(r"\bpaypal\s+(?:entre\s+proches|amis|famille|gift)\b|\bsans\s+frais\s+paypal\b", re.I)),
+    ("virement/mandat risqué", re.compile(r"\b(?:virement\s+(?:uniquement|obligatoire|instantan[eé]\s+uniquement)|western\s+union|pcs\b|transcash|mandat\s+cash)\b", re.I)),
+    ("refus paiement sécurisé", re.compile(r"\b(?:pas\s+de\s+paiement\s+(?:leboncoin|lbc|s[eé]curis[eé])|hors\s+(?:plateforme|leboncoin))\b", re.I)),
+    ("sans facture", re.compile(r"\bsans\s+facture\b|\bfacture\s+perdue\b", re.I)),
+)
+
+_TRUST_POSITIVES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("facture fournie", re.compile(r"\bavec\s+facture\b|\bfacture\s+(?:fournie|pr[eé]sente|dispo(?:nible)?|d'achat)\b", re.I)),
+    ("sous garantie", re.compile(r"\bsous\s+garantie\b|\bgarantie\s+(?:constructeur|jusqu'|encore|\d+\s*(?:ans?|mois))\b", re.I)),
+    ("boîte complète", re.compile(r"\bbo[iî]te\s+(?:compl[eè]te|d'origine|fournie)\b|\bbundle\s+complet\b", re.I)),
+    ("jamais miné", re.compile(r"\bjamais\s+(?:min[eé]|servi\s+pour\s+min|overclock)\b", re.I)),
+    ("test / paiement sécurisé", re.compile(r"\b(?:test\s+possible|essai\s+possible|paiement\s+(?:leboncoin|s[eé]curis[eé])|remise\s+en\s+main\s+propre)\b", re.I)),
+)
+
+
+def analyze_trust(
+    offer: Offer,
+    effective_price: float,
+    max_price: float,
+) -> TrustInfo:
+    """Evaluate seller/listing trustworthiness & scam red flags."""
+    src_low = offer.source.lower()
+    combined = f"{offer.title} {offer.details}"
+
+    if any(p in src_low for p in _PRO_SOURCES):
+        notes = []
+        if offer.merchant:
+            notes.append(offer.merchant)
+        if "recondition" in offer.condition.lower() or "warehouse" in offer.condition.lower():
+            notes.append("garantie revendeur")
+        else:
+            notes.append("vendeur pro")
+        return TrustInfo("HIGH", "🛡️ Sûr (Marchand / Pro)", tuple(notes))
+
+    warnings: list[str] = []
+    positives: list[str] = []
+
+    # Suspiciously cheap used listing (e.g. < 54% of target ceiling -> classic Leboncoin/Vinted scam)
+    if max_price > 0 and effective_price < (max_price * 0.54):
+        warnings.append("prix anormalement bas : risque d'arnaque")
+
+    for label, pat in _TRUST_RED_FLAGS:
+        if pat.search(combined):
+            warnings.append(label)
+
+    for label, pat in _TRUST_POSITIVES:
+        if pat.search(combined):
+            positives.append(label)
+
+    if "hardware.fr" in src_low:
+        positives.append("communauté HFR")
+
+    if warnings:
+        return TrustInfo("WARN", "⚠️ Prudence recommandée", tuple(warnings))
+    if len(positives) >= 2 or ("hardware.fr" in src_low and positives):
+        return TrustInfo("HIGH", "🛡️ Confiance élevée", tuple(positives))
+    if positives:
+        return TrustInfo("NORMAL", "✅ Bon profil", tuple(positives))
+    return TrustInfo("NORMAL", "🔎 Occasion standard", ("privilégie le paiement sécurisé",))
+
+
 def assess_offer(offer: Offer, config: Config) -> DealAssessment:
     """Perform full plausibility validation, AIB tier detection, and deal scoring."""
     combined = f"{offer.title} {offer.details}".strip()
@@ -365,26 +451,35 @@ def assess_offer(offer: Offer, config: Config) -> DealAssessment:
     if max_price is None:
         return DealAssessment(False, "plafond inconnu pour ce modele", model)
 
-    if effective_price > max_price:
-        return DealAssessment(
-            False,
-            f"trop cher ({effective_price:.0f} EUR > {max_price:.0f})",
-            model,
-            effective_price=effective_price,
-            max_price=max_price,
-        )
-
     aib = detect_aib_info(combined)
+    cond_lower = offer.condition.lower()
+    is_new_or_tier_s = ("neuf" in cond_lower) or (aib.tier == "S")
+
+    # Near-budget tolerance ("À 2 doigts du budget") ONLY for Neuf or Tier S custom cards!
+    near_margin = max(0.0, config.near_budget_eur)
+    is_near_miss = False
+    if effective_price > max_price:
+        if near_margin > 0 and is_new_or_tier_s and effective_price <= (max_price + near_margin):
+            is_near_miss = True
+        else:
+            return DealAssessment(
+                False,
+                f"trop cher ({effective_price:.0f} EUR > {max_price:.0f})",
+                model,
+                effective_price=effective_price,
+                max_price=max_price,
+            )
+
     discount_eur = round(max_price - effective_price, 2)
     discount_pct = round((discount_eur / max_price) * 100.0, 1) if max_price > 0 else 0.0
 
     peer_names = tuple(t.name for t in config.targets)
     perf = compute_perf_metrics(model, effective_price, peer_models=peer_names)
+    trust = analyze_trust(offer, effective_price, max_price)
 
-    # Compute 0..100 Deal Score combining budget savings, EUR/FPS efficiency, AIB tier, and condition
-    base_score = min(62.0, discount_pct * 2.6)
+    # Compute 0..100 Deal Score combining budget savings, EUR/FPS efficiency, AIB tier, condition & trust
+    base_score = min(62.0, max(-10.0, discount_pct * 2.6))
     tier_bonus = {"S": 16.0, "A": 9.0, "B": 3.0}.get(aib.tier, 5.0)
-    cond_lower = offer.condition.lower()
     if "neuf" in cond_lower:
         cond_bonus = 12.0
     elif "recondition" in cond_lower or "ouvert" in cond_lower or "warehouse" in cond_lower:
@@ -394,7 +489,6 @@ def assess_offer(offer: Offer, config: Config) -> DealAssessment:
 
     perf_bonus = 0.0
     if perf is not None:
-        # Reward exceptional 1440p EUR/FPS ratios (< 3.50 €/FPS is strong, <= 3.10 €/FPS is killer)
         if perf.eur_per_fps <= 3.15:
             perf_bonus = 12.0
         elif perf.eur_per_fps <= 3.55:
@@ -402,10 +496,16 @@ def assess_offer(offer: Offer, config: Config) -> DealAssessment:
         elif perf.eur_per_fps <= 3.90:
             perf_bonus = 3.0
 
-    score = max(10, min(100, int(round(base_score + tier_bonus + cond_bonus + perf_bonus))))
+    trust_penalty = -18.0 if trust.level == "WARN" else (4.0 if trust.level == "HIGH" else 0.0)
+    score = max(5, min(100, int(round(base_score + tier_bonus + cond_bonus + perf_bonus + trust_penalty))))
 
     super_pct = config.super_deal_discount_pct
-    if (
+    if is_near_miss:
+        over_eur = round(effective_price - max_price, 2)
+        why_kept = "Modèle Tier S" if aib.tier == "S" else "Carte Neuve"
+        verdict = "PRESQUE"
+        verdict_label = f"👀 À 2 DOIGTS (+{over_eur:.0f} € au-dessus • {why_kept})"
+    elif trust.level != "WARN" and (
         discount_pct >= super_pct
         or (aib.tier == "S" and discount_pct >= max(6.0, super_pct - 4.0))
         or ("neuf" in cond_lower and discount_pct >= max(5.0, super_pct - 5.0))
@@ -431,8 +531,10 @@ def assess_offer(offer: Offer, config: Config) -> DealAssessment:
         score=score,
         verdict=verdict,
         verdict_label=verdict_label,
+        is_near_miss=is_near_miss,
         aib=aib,
         perf=perf,
+        trust=trust,
     )
 
 

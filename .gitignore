@@ -1,5 +1,6 @@
 .env
 seen_offers.db
+overrides.json
 .watcher.pid
 logs/
 dashboard.html
